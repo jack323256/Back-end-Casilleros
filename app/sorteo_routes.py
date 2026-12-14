@@ -200,41 +200,38 @@ class SimularSorteo(Resource):
                 str(m).strip() for m in data.get('matriculas_baja', []) if str(m).strip()
             }
             total_casilleros = int(data.get('total_casilleros', 170))
-            periodo = data.get('periodo', '').strip()
-            total_casilleros = int(data.get('total_casilleros', 175))
+            lugares_apartados = int(data.get('lugares_apartados', 10))
             periodo = data.get('periodo', '').strip()
 
             if not participantes:
                 return {'message': 'No hay participantes cargados para el sorteo.'}, 400
 
-            # Mapa rápido de participantes del CSV por matrícula
             csv_por_matricula = {
                 str(p['matricula']).strip(): p for p in participantes
             }
-
-            # Mapa de asignaciones actuales para conservar casillero y datos de excepciones
             asignaciones_actuales = {
                 a.matricula: a for a in Assignment.query.all()
             }
 
-            # 1. Procesar excepciones activas
             excepciones_activas = ExcepcionCasillero.query.filter(
                 ExcepcionCasillero.activa.is_(True),
                 ExcepcionCasillero.cuatrimestres_restantes > 0
             ).all()
 
+            # Casilleros reservados para asignación manual (#1 al #lugares_apartados)
+            casilleros_reservados = set(range(1, min(lugares_apartados, total_casilleros) + 1))
             casilleros_disponibles = set(range(1, total_casilleros + 1))
+
             asignaciones_directas = []
             matriculas_exentas = set()
             excepciones_sin_casillero = []
 
+            # 1. Procesar excepciones activas (pueden usar casilleros del 1 al 10 o cualquiera libre)
             for exc in excepciones_activas:
                 matriculas_exentas.add(exc.matricula)
                 datos_csv = csv_por_matricula.get(exc.matricula)
                 datos_actuales = asignaciones_actuales.get(exc.matricula)
 
-                # Si el alumno exento ya aparece en 10° en el CSV, opcionalmente lo respetamos
-                # solo si sigue activo en la tabla de excepciones
                 casillero = exc.numero_casillero_fijo
                 if not casillero and datos_actuales:
                     casillero = datos_actuales.numero_casillero
@@ -254,21 +251,26 @@ class SimularSorteo(Resource):
 
                 if casillero and casillero in casilleros_disponibles:
                     casilleros_disponibles.remove(casillero)
+                    casilleros_reservados.discard(casillero)
                     item_base['numero_casillero'] = casillero
                     asignaciones_directas.append(item_base)
                 else:
                     excepciones_sin_casillero.append(item_base)
 
-            # Asignar casillero directo a excepciones que no tenían número fijo aún
-            rng = random.SystemRandom()
-            lista_disponibles = list(casilleros_disponibles)
-            rng.shuffle(lista_disponibles)
-
+            # Excepciones sin número fijo toman primero de los reservados
+            reservados_libres = sorted(casilleros_reservados)
             for item in excepciones_sin_casillero:
-                if not lista_disponibles:
-                    break
-                item['numero_casillero'] = lista_disponibles.pop()
-                asignaciones_directas.append(item)
+                if reservados_libres:
+                    num = reservados_libres.pop(0)
+                    casilleros_reservados.discard(num)
+                    casilleros_disponibles.discard(num)
+                    item['numero_casillero'] = num
+                    asignaciones_directas.append(item)
+
+            # Quitar los casilleros reservados restantes del pool del sorteo aleatorio
+            pool_sorteo = list(casilleros_disponibles - casilleros_reservados)
+            rng = random.SystemRandom()
+            rng.shuffle(pool_sorteo)
 
             # 2. Filtrar bolsa aleatoria (sin exentos, sin bajas y sin 10°/11°)
             bolsa_aleatoria = [
@@ -277,21 +279,20 @@ class SimularSorteo(Resource):
                 and str(p['matricula']).strip() not in matriculas_baja
                 and int(p.get('cuatrimestre', 0)) not in (10, 11)
             ]
-
             rng.shuffle(bolsa_aleatoria)
 
             ganadores_sorteo = []
             no_seleccionados = []
 
             for alumno in bolsa_aleatoria:
-                if lista_disponibles:
+                if pool_sorteo:
                     ganadores_sorteo.append({
                         'matricula': str(alumno['matricula']).strip(),
                         'alumno': alumno['alumno'],
                         'carrera': alumno.get('carrera', ''),
                         'cuatrimestre': int(alumno['cuatrimestre']),
                         'grupo': alumno['grupo'],
-                        'numero_casillero': lista_disponibles.pop(),
+                        'numero_casillero': pool_sorteo.pop(),
                         'tipo': 'Sorteo Aleatorio',
                         'motivo': 'Sorteo general',
                         'periodo': periodo
@@ -299,7 +300,6 @@ class SimularSorteo(Resource):
                 else:
                     no_seleccionados.append(alumno)
 
-            # Ordenar por número de casillero para lectura limpia
             asignaciones_directas.sort(key=lambda x: x['numero_casillero'])
             ganadores_sorteo.sort(key=lambda x: x['numero_casillero'])
 
@@ -307,12 +307,14 @@ class SimularSorteo(Resource):
                 'asignaciones_directas': asignaciones_directas,
                 'ganadores_sorteo': ganadores_sorteo,
                 'no_seleccionados': no_seleccionados,
+                'casilleros_apartados': sorted(casilleros_reservados),
                 'resumen': {
                     'total_casilleros': total_casilleros,
                     'directas': len(asignaciones_directas),
                     'sorteo': len(ganadores_sorteo),
+                    'apartados': len(casilleros_reservados),
                     'no_seleccionados': len(no_seleccionados),
-                    'casilleros_libres': len(lista_disponibles)
+                    'casilleros_libres': len(pool_sorteo)
                 }
             }, 200
 
