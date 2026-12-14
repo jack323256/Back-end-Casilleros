@@ -96,3 +96,75 @@ class HorarioResource(Resource):
         db.session.delete(horario)
         db.session.commit()
         return {'message': 'Horario eliminado'}, 200
+
+
+import csv
+import io
+
+@horarios_namespace.route('/importar-csv')
+class HorariosImportCSV(Resource):
+    def post(self):
+        """Reemplaza todos los horarios cargando un archivo CSV"""
+        if 'file' not in request.files:
+            return {'error': 'Debes subir un archivo .csv'}, 400
+
+        file = request.files['file']
+        reemplazar = request.form.get('reemplazar', 'true').lower() == 'true'
+
+        try:
+            raw = file.read()
+            try:
+                contenido = raw.decode('utf-8-sig')
+            except UnicodeDecodeError:
+                contenido = raw.decode('latin-1')
+
+            reader = csv.DictReader(io.StringIO(contenido))
+            nuevos = []
+
+            for fila in reader:
+                dia = (fila.get('dia') or '').strip()
+                materia = (fila.get('materia') or '').strip()
+                docente = (fila.get('docente') or '').strip()
+                grupo = (fila.get('grupo') or '').strip()
+                laboratorio = (fila.get('laboratorio') or '').strip()
+                hora_inicio = (fila.get('horaInicio') or '').strip()
+                hora_fin = (fila.get('horaFin') or '').strip()
+
+                if not (dia and materia and grupo and laboratorio and hora_inicio and hora_fin):
+                    continue
+
+                nuevos.append(Horario(
+                    dia=dia,
+                    materia=materia,
+                    docente=docente,
+                    grupo=grupo,
+                    laboratorio=laboratorio,
+                    duracion=(fila.get('duracion') or '').strip(),
+                    horaInicio=hora_inicio,
+                    horaFin=hora_fin,
+                    responsable_cierre=(fila.get('responsable_cierre') or '').strip(),
+                    programas=(fila.get('programas') or '["Clase"]').strip(),
+                    logo_carrera=(fila.get('logo_carrera') or '').strip(),
+                    logo_area=(fila.get('logo_area') or '').strip()
+                ))
+
+            if not nuevos:
+                return {'error': 'El CSV no contiene filas válidas.'}, 400
+
+            if reemplazar:
+                Horario.query.delete()
+                db.session.flush()
+
+            db.session.bulk_save_objects(nuevos)
+            db.session.commit()
+
+            return {
+                'message': f'Se importaron {len(nuevos)} horarios correctamente.',
+                'total': len(nuevos)
+            }, 201
+
+        except Exception as e:
+            db.session.rollback()
+            return {'error': f'Error al importar CSV: {str(e)}'}, 500
+
+
