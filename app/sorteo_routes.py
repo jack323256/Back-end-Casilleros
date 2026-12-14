@@ -94,6 +94,11 @@ def parsear_csv_alumnos(file_storage):
                 'cuatrimestre': grado_siguiente,
                 'grupo': grupo
             }
+
+        # Regla: 5° (pasa a 6° Estadía), 6°, 10° (pasa a 11° Estadía) y 11° no participan
+        if grado in (5, 6, 10, 11) or grado_siguiente in (6, 11):
+            excluidos_estadia.append(registro)
+        else:
             elegibles.append(registro)
 
     return elegibles, excluidos_estadia
@@ -272,12 +277,12 @@ class SimularSorteo(Resource):
             rng = random.SystemRandom()
             rng.shuffle(pool_sorteo)
 
-            # 2. Filtrar bolsa aleatoria (sin exentos, sin bajas y sin 10°/11°)
+            # 2. Filtrar bolsa aleatoria (sin exentos, sin bajas y sin 6°/10°/11°)
             bolsa_aleatoria = [
                 p for p in participantes
                 if str(p['matricula']).strip() not in matriculas_exentas
                 and str(p['matricula']).strip() not in matriculas_baja
-                and int(p.get('cuatrimestre', 0)) not in (10, 11)
+                and int(p.get('cuatrimestre', 0)) not in (6, 10, 11)
             ]
             rng.shuffle(bolsa_aleatoria)
 
