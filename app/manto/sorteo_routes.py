@@ -395,3 +395,5 @@ class AplicarSorteo(Resource):
             db.session.rollback()
             traceback.print_exc()
             return {'message': f'Error al aplicar sorteo: {str(e)}'}, 500
+
+
