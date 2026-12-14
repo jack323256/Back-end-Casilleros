@@ -166,3 +166,29 @@ class Horario(db.Model):
             'logo_carrera': self.logo_carrera,
             'logo_area': self.logo_area
         }
+
+class ExcepcionCasillero(db.Model):
+    __tablename__ = 'excepciones_casillero'
+
+    id = db.Column(db.Integer, primary_key=True)
+    matricula = db.Column(db.String(20), unique=True, nullable=False)
+    alumno = db.Column(db.String(100), nullable=False)
+    motivo = db.Column(db.String(80), nullable=False)
+    # 3 cuatrimestres (1 año) para Chico/Chica UTXJ; 1 para los demás
+    cuatrimestres_restantes = db.Column(db.Integer, nullable=False, default=1)
+    numero_casillero_fijo = db.Column(db.Integer, nullable=True)
+    activa = db.Column(db.Boolean, nullable=False, default=True)
+    fecha_registro = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'matricula': self.matricula,
+            'alumno': self.alumno,
+            'motivo': self.motivo,
+            'cuatrimestres_restantes': self.cuatrimestres_restantes,
+            'numero_casillero_fijo': self.numero_casillero_fijo,
+            'activa': self.activa,
+            'fecha_registro': self.fecha_registro.isoformat() if self.fecha_registro else None
+        }
+
