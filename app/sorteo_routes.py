@@ -74,9 +74,26 @@ def parsear_csv_alumnos(file_storage):
         }
 
         # Regla: 10° grado (Décimo) se va a estadía y no participa
+        # Regla: 10° grado (pasa a 11° Estadía) no participa
         if grado == 10:
+            registro = {
+                'matricula': matricula,
+                'alumno': nombre,
+                'carrera': carrera,
+                'cuatrimestre': 11,
+                'grupo': grupo
+            }
             excluidos_estadia.append(registro)
         else:
+            # Avanzar automáticamente al siguiente cuatrimestre (+1)
+            grado_siguiente = min(grado + 1, 11)
+            registro = {
+                'matricula': matricula,
+                'alumno': nombre,
+                'carrera': carrera,
+                'cuatrimestre': grado_siguiente,
+                'grupo': grupo
+            }
             elegibles.append(registro)
 
     return elegibles, excluidos_estadia
@@ -179,6 +196,11 @@ class SimularSorteo(Resource):
         try:
             data = request.get_json() or {}
             participantes = data.get('participantes', [])
+            matriculas_baja = {
+                str(m).strip() for m in data.get('matriculas_baja', []) if str(m).strip()
+            }
+            total_casilleros = int(data.get('total_casilleros', 170))
+            periodo = data.get('periodo', '').strip()
             total_casilleros = int(data.get('total_casilleros', 175))
             periodo = data.get('periodo', '').strip()
 
@@ -248,11 +270,12 @@ class SimularSorteo(Resource):
                 item['numero_casillero'] = lista_disponibles.pop()
                 asignaciones_directas.append(item)
 
-            # 2. Filtrar bolsa aleatoria (sin exentos y sin 10° grado)
+            # 2. Filtrar bolsa aleatoria (sin exentos, sin bajas y sin 10°/11°)
             bolsa_aleatoria = [
                 p for p in participantes
                 if str(p['matricula']).strip() not in matriculas_exentas
-                and int(p.get('cuatrimestre', 0)) != 10
+                and str(p['matricula']).strip() not in matriculas_baja
+                and int(p.get('cuatrimestre', 0)) not in (10, 11)
             ]
 
             rng.shuffle(bolsa_aleatoria)
@@ -333,11 +356,10 @@ class AplicarSorteo(Resource):
             Assignment.query.delete()
             db.session.flush()
 
-            # 2. Insertar nuevas asignaciones (directas + sorteo)
+            # 2. Insertar nuevas asignaciones limpias (sin datos viejos)
             nuevos_registros = []
             for item in todas:
                 matricula = str(item['matricula']).strip()
-                previo = respaldo_previo.get(matricula, {})
                 es_excepcion = item.get('tipo') == 'Excepción'
 
                 if es_excepcion:
@@ -353,16 +375,16 @@ class AplicarSorteo(Resource):
                     alumno=item['alumno'],
                     cuatrimestre=int(item['cuatrimestre']),
                     grupo=str(item['grupo']).upper()[:1],
-                    tutor=previo.get('tutor') or 'Por asignar',
-                    celular=previo.get('celular') or 'Pendiente',
+                    tutor='',                 # Limpio para capturar en Dashboard
+                    celular='',               # Limpio para capturar en Dashboard
                     matricula=matricula,
                     numero_casillero=int(item['numero_casillero']),
                     periodo=periodo,
                     pagado='',
                     en_uso=en_uso,
                     fecha_prestamo=hoy,
-                    foto_credencial=previo.get('foto_credencial'),
-                    foto_casillero=previo.get('foto_casillero'),
+                    foto_credencial=None,     # Sin foto anterior
+                    foto_casillero=None,      # Sin foto anterior
                     notas=nota
                 )
                 nuevos_registros.append(nuevo)
