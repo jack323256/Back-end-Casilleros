@@ -31,11 +31,12 @@ def create_app():
     if not os.path.exists(app.config.get('UPLOAD_FOLDER', 'uploads')):
         os.makedirs(app.config.get('UPLOAD_FOLDER', 'uploads'))
 
-    # Importar rutas y modelos
-    from .models import Assignment, Bitacora
+# Importar rutas y modelos
+    from .models import Assignment, Bitacora, Horario, ExcepcionCasillero  # ← Agregar ExcepcionCasillero
     from .routes import bp as assignments_namespace
-    from .bitacora import bitacora_namespace  # ← NUEVA IMPORTACIÓN
-    from .horarios import horarios_namespace  # ← NUEVA IMPORTACIÓN
+    from .bitacora import bitacora_namespace
+    from .horarios import horarios_namespace
+    from .sorteo_routes import sorteo_bp
 
     # importar rutas y modelos de manto
     from app.manto.inventario import ns as inventario_ns
@@ -45,12 +46,14 @@ def create_app():
     from app.manto.tarjetas import ns as tarjetas_ns
     from app.manto.tarjeta_material import ns as tarjeta_material_ns
     from app.manto.evidencias import ns as evidencias_ns
+    
 
 
     # Registrar namespaces
     api.add_namespace(assignments_namespace, path='/assignments')
     api.add_namespace(bitacora_namespace, path='/bitacora')  # ← NUEVO ENDPOINT
     api.add_namespace(horarios_namespace, path='/horarios')  # ← NUEVO ENDPOINT
+    api.add_namespace(sorteo_bp, path='/sorteo')
 
     # Registrar namespaces de manto
     api.add_namespace(inventario_ns)
@@ -67,6 +70,11 @@ def create_app():
     def uploaded_file(filename):
         return send_from_directory(app.config['UPLOAD_FOLDER'], filename)
 
+    # Crear tablas nuevas si no existen (incluyendo excepciones_casillero)
+    with app.app_context():
+        db.create_all()
+
+    return app
     with app.app_context():
         db.create_all()
 
