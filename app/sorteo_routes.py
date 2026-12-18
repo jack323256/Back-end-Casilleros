@@ -12,17 +12,32 @@ from . import db
 sorteo_bp = Namespace('sorteo', description='Sorteo aleatorio y excepciones de casilleros')
 
 DURACION_POR_MOTIVO = {
+    'Alto Rendimiento Académico': 1,        # 1 por grupo (1 cuatrimestre, exento de mantenimiento)
     'Chico/Chica UTXJ': 3,                  # 1 año completo (3 cuatrimestres)
     'Mejor Aprovechamiento Académico': 1,   # 1 cuatrimestre
     'Cumplimiento de Servicio': 1           # 1 cuatrimestre
 }
 
 
+def abreviar_carrera(carrera):
+    c = (carrera or '').lower()
+    if 'ingenier' in c:
+        return 'IMI'
+    if 'petrolero' in c:
+        return 'MP'
+    if 'soldadura' in c:
+        return 'MS'
+    if 'industrial' in c:
+        return 'MI'
+    return (carrera or 'MI').strip().upper()
+
+
 def parsear_csv_alumnos(file_storage):
     """
     Lee el CSV de alumnos (incluyendo reportes con encabezados institucionales
     como Reporte_Congreso.csv), extrae solo Matricula, Nombre Completo, Carrera,
-    Grado y Grupo, y separa automáticamente a los alumnos de 10° (Estadía).
+    Grado y Grupo, avanza +1 el grado y separa automáticamente a quienes pasan
+    o están en estadía (6° y 11° / 10°).
     """
     raw_bytes = file_storage.read()
     try:
@@ -65,35 +80,15 @@ def parsear_csv_alumnos(file_storage):
             continue
 
         matriculas_vistas.add(matricula)
+        grado_siguiente = min(grado + 1, 11)
+
         registro = {
             'matricula': matricula,
             'alumno': nombre,
             'carrera': carrera,
-            'cuatrimestre': grado,
+            'cuatrimestre': grado_siguiente,
             'grupo': grupo
         }
-
-        # Regla: 10° grado (Décimo) se va a estadía y no participa
-        # Regla: 10° grado (pasa a 11° Estadía) no participa
-        if grado == 10:
-            registro = {
-                'matricula': matricula,
-                'alumno': nombre,
-                'carrera': carrera,
-                'cuatrimestre': 11,
-                'grupo': grupo
-            }
-            excluidos_estadia.append(registro)
-        else:
-            # Avanzar automáticamente al siguiente cuatrimestre (+1)
-            grado_siguiente = min(grado + 1, 11)
-            registro = {
-                'matricula': matricula,
-                'alumno': nombre,
-                'carrera': carrera,
-                'cuatrimestre': grado_siguiente,
-                'grupo': grupo
-            }
 
         # Regla: 5° (pasa a 6° Estadía), 6°, 10° (pasa a 11° Estadía) y 11° no participan
         if grado in (5, 6, 10, 11) or grado_siguiente in (6, 11):
@@ -205,7 +200,7 @@ class SimularSorteo(Resource):
                 str(m).strip() for m in data.get('matriculas_baja', []) if str(m).strip()
             }
             total_casilleros = int(data.get('total_casilleros', 170))
-            lugares_apartados = int(data.get('lugares_apartados', 10))
+            lugares_apartados = int(data.get('lugares_apartados', 20))
             periodo = data.get('periodo', '').strip()
 
             if not participantes:
@@ -223,7 +218,7 @@ class SimularSorteo(Resource):
                 ExcepcionCasillero.cuatrimestres_restantes > 0
             ).all()
 
-            # Casilleros reservados para asignación manual (#1 al #lugares_apartados)
+            # Casilleros reservados para asignación manual / Alto Rendimiento (#1 al #lugares_apartados)
             casilleros_reservados = set(range(1, min(lugares_apartados, total_casilleros) + 1))
             casilleros_disponibles = set(range(1, total_casilleros + 1))
 
@@ -231,7 +226,7 @@ class SimularSorteo(Resource):
             matriculas_exentas = set()
             excepciones_sin_casillero = []
 
-            # 1. Procesar excepciones activas (pueden usar casilleros del 1 al 10 o cualquiera libre)
+            # 1. Procesar excepciones activas (Alto Rendimiento, Chico/Chica UTXJ, etc.)
             for exc in excepciones_activas:
                 matriculas_exentas.add(exc.matricula)
                 datos_csv = csv_por_matricula.get(exc.matricula)
@@ -284,26 +279,50 @@ class SimularSorteo(Resource):
                 and str(p['matricula']).strip() not in matriculas_baja
                 and int(p.get('cuatrimestre', 0)) not in (6, 10, 11)
             ]
-            rng.shuffle(bolsa_aleatoria)
 
-            ganadores_sorteo = []
-            no_seleccionados = []
-
+            # 3. Agrupar por (Grado, Grupo, Sigla Carrera) para reparto equitativo
+            grupos = {}
             for alumno in bolsa_aleatoria:
-                if pool_sorteo:
-                    ganadores_sorteo.append({
-                        'matricula': str(alumno['matricula']).strip(),
-                        'alumno': alumno['alumno'],
-                        'carrera': alumno.get('carrera', ''),
-                        'cuatrimestre': int(alumno['cuatrimestre']),
-                        'grupo': alumno['grupo'],
-                        'numero_casillero': pool_sorteo.pop(),
-                        'tipo': 'Sorteo Aleatorio',
-                        'motivo': 'Sorteo general',
-                        'periodo': periodo
-                    })
-                else:
-                    no_seleccionados.append(alumno)
+                clave_grupo = (
+                    int(alumno['cuatrimestre']),
+                    str(alumno['grupo']).strip().upper()[:1] or 'A',
+                    abreviar_carrera(alumno.get('carrera', ''))
+                )
+                grupos.setdefault(clave_grupo, []).append(alumno)
+
+            # Barajar alumnos dentro de cada grupo y barajar el orden de los grupos
+            claves_grupos = list(grupos.keys())
+            rng.shuffle(claves_grupos)
+            for clave in claves_grupos:
+                rng.shuffle(grupos[clave])
+
+            # 4. Reparto equitativo por rondas (1 casillero por grupo en cada vuelta)
+            ganadores_sorteo = []
+            hubo_asignacion = True
+            while pool_sorteo and hubo_asignacion:
+                hubo_asignacion = False
+                for clave in claves_grupos:
+                    if not pool_sorteo:
+                        break
+                    if grupos[clave]:
+                        alumno = grupos[clave].pop()
+                        ganadores_sorteo.append({
+                            'matricula': str(alumno['matricula']).strip(),
+                            'alumno': alumno['alumno'],
+                            'carrera': alumno.get('carrera', ''),
+                            'cuatrimestre': int(alumno['cuatrimestre']),
+                            'grupo': alumno['grupo'],
+                            'numero_casillero': pool_sorteo.pop(),
+                            'tipo': 'Sorteo Aleatorio',
+                            'motivo': 'Sorteo equitativo por grupo',
+                            'periodo': periodo
+                        })
+                        hubo_asignacion = True
+
+            # Los alumnos que quedaron en las listas de cada grupo pasan a no_seleccionados
+            no_seleccionados = []
+            for clave in claves_grupos:
+                no_seleccionados.extend(grupos[clave])
 
             asignaciones_directas.sort(key=lambda x: x['numero_casillero'])
             ganadores_sorteo.sort(key=lambda x: x['numero_casillero'])
@@ -332,9 +351,8 @@ class SimularSorteo(Resource):
 class AplicarSorteo(Resource):
     def post(self):
         """
-        Resetea la tabla assignments (todos entregan su casillero), conserva
-        tutor/celular/fotos de quienes tienen excepción, inserta los nuevos
-        ganadores y descuenta 1 cuatrimestre a las excepciones aplicadas.
+        Resetea la tabla assignments (todos entregan su casillero), inserta los nuevos
+        ganadores limpios y descuenta 1 cuatrimestre a las excepciones aplicadas.
         """
         try:
             data = request.get_json() or {}
@@ -347,17 +365,6 @@ class AplicarSorteo(Resource):
             todas = asignaciones_directas + ganadores_sorteo
             if not todas:
                 return {'message': 'No hay asignaciones para aplicar.'}, 400
-
-            # Respaldar datos de contacto/fotos de alumnos que ya estaban registrados
-            respaldo_previo = {
-                a.matricula: {
-                    'tutor': a.tutor,
-                    'celular': a.celular,
-                    'foto_credencial': a.foto_credencial,
-                    'foto_casillero': a.foto_casillero
-                }
-                for a in Assignment.query.all()
-            }
 
             # 1. Resetear todos los casilleros existentes
             Assignment.query.delete()
@@ -424,3 +431,4 @@ class AplicarSorteo(Resource):
             db.session.rollback()
             traceback.print_exc()
             return {'message': f'Error al aplicar sorteo: {str(e)}'}, 500
+
